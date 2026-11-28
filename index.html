@@ -14,8 +14,7 @@ h1{font-size:22px;margin:0}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 input{flex:1 1 220px;font-size:18px;padding:12px;border:1px solid var(--line);border-radius:8px;min-width:0}
 input:focus{outline:2px solid var(--accent);border-color:transparent}
-button{flex:0 0 auto;font-size:16px;padding:12px 18px;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer;transition:opacity .15s}
-button:hover:not(:disabled){opacity:.9}
+button{flex:0 0 auto;font-size:16px;padding:12px 18px;border:0;border-radius:8px;background:var(--accent);color:#fff;cursor:pointer}
 button:disabled{opacity:.5;cursor:wait}
 .zone{display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px;margin-bottom:10px}
 .sw{width:18px;height:18px;border-radius:4px;flex-shrink:0}
@@ -25,6 +24,7 @@ button:disabled{opacity:.5;cursor:wait}
 #map{height:360px;border-radius:10px;border:1px solid var(--line)}
 .msg{color:#b91c1c;font-size:14px;margin:10px 0 0}
 .note{color:var(--muted);font-size:13px;margin:8px 0 0}
+.warn{color:#b45309}
 </style>
 </head>
 <body>
@@ -44,9 +44,10 @@ button:disabled{opacity:.5;cursor:wait}
     <div class="p"><small>Ларгус</small><b id="pl"></b></div>
     <div class="p"><small>Газель</small><b id="pg"></b></div>
   </div>
+  <p class="note" id="found"></p>
 </div>
 <div id="map"></div>
-<p class="note">Цены предложены и ещё не утверждены. Если адрес найден неточно, уточните его в строке (город, улица, дом).</p>
+<p class="note">Цены предложены и ещё не утверждены. Адрес находит Яндекс, километраж считает сервис OSRM по дорожной сети OpenStreetMap, поэтому он может немного отличаться от Яндекс Карт.</p>
 <pre id="dbg" hidden style="white-space:pre-wrap;word-break:break-word;background:#fff7ed;border:1px solid #fdba74;border-radius:8px;padding:10px;font-size:12px;margin:0"></pre>
 </main>
 
@@ -54,18 +55,18 @@ button:disabled{opacity:.5;cursor:wait}
 (function(){
   function box(t){var d=document.getElementById("dbg");if(!d)return;d.hidden=false;d.textContent+=t+"\n";}
   window.__dbg=box;
-  box("Диагностика. Адрес страницы: "+location.href);
   window.addEventListener("error",function(e){box("ОШИБКА: "+e.message+" ("+(e.filename||"нет файла")+":"+(e.lineno||"?")+")");});
   window.addEventListener("unhandledrejection",function(e){box("ПРОМИС: "+(e.reason&&e.reason.message?e.reason.message:e.reason));});
 })();
 </script>
-<!-- ОДИН тег подключения. Не дублировать! -->
 <script src="https://api-maps.yandex.ru/2.1/?apikey=bce677a0-701c-42a0-946d-ae82b234cafa&suggest_apikey=bce677a0-701c-42a0-946d-ae82b234cafa&lang=ru_RU" onerror="window.__dbg&&window.__dbg('Скрипт Яндекс Карт не загрузился (интернет, блокировщик или ключ)')"></script>
 <script>
 (function () {
   "use strict";
 
-  var WAREHOUSE = "Ростовская область, хутор Ленинаван, улица Мира, 41/2";
+  // Склад: координаты [широта, долгота] из геокодера Яндекса (точность exact)
+  var WH = [47.292233, 39.646076];
+  var OSRM = "https://router.project-osrm.org/route/v1/driving/";
 
   var ZONES = [
     {n:1, l:"0–10 км",    max:10,       c:"#16A34A", a:600,  g:1500},
@@ -78,191 +79,138 @@ button:disabled{opacity:.5;cursor:wait}
 
   var $ = function (id) { return document.getElementById(id); };
   var formatPrice = function (v) { return v.toLocaleString("ru-RU") + " ₽"; };
+  var dbg = function (t) { if (window.__dbg) window.__dbg(t); };
 
-  var map = null;
-  var multiRoute = null;
-  var suggestView = null;
-  var busy = false;
-  var fallbackTimer = null;
+  var map = null, layer = null, busy = false;
 
   function setMsg(text, isError) {
     var el = $("msg");
-    if (!text) {
-      el.hidden = true;
-      el.textContent = "";
-      return;
-    }
+    if (!text) { el.hidden = true; el.textContent = ""; return; }
     el.hidden = false;
     el.textContent = text;
     el.style.color = isError ? "#b91c1c" : "#5d6a63";
     if (isError) $("res").hidden = true;
   }
 
-  function setLoading(isLoading) {
-    busy = isLoading;
-    $("go").disabled = isLoading;
-    $("go").textContent = isLoading ? "Считаем..." : "Рассчитать";
+  function setLoading(on) {
+    busy = on;
+    $("go").disabled = on;
+    $("go").textContent = on ? "Считаем..." : "Рассчитать";
   }
 
-  function clearRoute() {
-    if (multiRoute && map) {
-      try { map.geoObjects.remove(multiRoute); } catch (e) {}
-      multiRoute = null;
-    }
-    if (fallbackTimer) {
-      clearTimeout(fallbackTimer);
-      fallbackTimer = null;
-    }
+  function clearLayer() {
+    if (layer && map) { try { map.geoObjects.remove(layer); } catch (e) {} }
+    layer = null;
   }
 
-  function renderResult(km) {
-    if (!isFinite(km)) {
-      setMsg("Не удалось определить расстояние.", true);
-      return;
-    }
+  function renderResult(km, found) {
     km = Math.round(km * 10) / 10;
     var zone = null;
     for (var i = 0; i < ZONES.length; i++) {
       if (km <= ZONES[i].max) { zone = ZONES[i]; break; }
     }
-    if (!zone) {
-      setMsg("Расстояние вне допустимых зон.", true);
-      return;
-    }
+    if (!zone) { setMsg("Расстояние вне допустимых зон.", true); return; }
     $("sw").style.background = zone.c;
     var kmStr = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(km);
     $("zn").textContent = kmStr + " км — зона " + zone.n + " (" + zone.l + ")";
     $("pl").textContent = formatPrice(zone.a);
     $("pg").textContent = formatPrice(zone.g);
+    var exact = found.precision === "exact" || found.precision === "number";
+    var f = $("found");
+    f.textContent = "Найдено: " + found.line + (exact ? "" : ". Адрес найден неточно, уточните дом и проверьте точку на карте.");
+    f.className = exact ? "note" : "note warn";
     $("res").hidden = false;
     setMsg("", false);
   }
 
+  function geocode(address) {
+    return ymaps.geocode(address, { results: 1 }).then(function (r) {
+      var g = r.geoObjects.get(0);
+      if (!g) throw new Error("Адрес не найден. Уточните город, улицу и номер дома.");
+      return {
+        coords: g.geometry.getCoordinates(),
+        line: g.getAddressLine(),
+        precision: g.properties.get("metaDataProperty.GeocoderMetaData.precision")
+      };
+    });
+  }
+
+  function route(from, to) {
+    var ctrl = ("AbortController" in window) ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, 15000);
+    var url = OSRM + from[1] + "," + from[0] + ";" + to[1] + "," + to[0] + "?overview=full&geometries=geojson";
+    return fetch(url, ctrl ? { signal: ctrl.signal } : {}).then(function (r) {
+      clearTimeout(timer);
+      if (!r.ok) throw new Error("Сервис маршрутов ответил кодом " + r.status + ".");
+      return r.json();
+    }).then(function (j) {
+      if (j.code !== "Ok" || !j.routes || !j.routes.length) {
+        throw new Error("Маршрут не найден (код: " + (j.code || "нет") + "). Проверьте адрес.");
+      }
+      return j.routes[0];
+    });
+  }
+
+  function draw(rt, found) {
+    var pts = rt.geometry.coordinates.map(function (c) { return [c[1], c[0]]; });
+    layer = new ymaps.GeoObjectCollection();
+    layer.add(new ymaps.Polyline(pts, {}, { strokeColor: "#1f6f4a", strokeWidth: 5 }));
+    layer.add(new ymaps.Placemark(WH, { hintContent: "Склад Флориссима" }, { preset: "islands#blackDotIcon" }));
+    layer.add(new ymaps.Placemark(found.coords, { hintContent: found.line }, { preset: "islands#redDotIcon" }));
+    map.geoObjects.add(layer);
+    var b = layer.getBounds();
+    if (b) map.setBounds(b, { checkZoomRange: true, zoomMargin: 30 });
+  }
+
   function calc() {
     if (busy) return;
-
     var address = $("addr").value.trim();
-    if (!address) {
-      setMsg("Введите адрес доставки.", true);
-      return;
-    }
+    if (!address) { setMsg("Введите адрес доставки.", true); return; }
 
     $("res").hidden = true;
-    setMsg("Строим маршрут…", false);
+    setMsg("Ищем адрес и строим маршрут…", false);
     setLoading(true);
-    clearRoute();
+    clearLayer();
 
-    try {
-      multiRoute = new ymaps.multiRouter.MultiRoute(
-        {
-          referencePoints: [WAREHOUSE, address],
-          params: { routingMode: "auto", results: 1 }
-        },
-        {
-          boundsAutoApply: true,
-          routeActiveStrokeColor: "#1f6f4a",
-          routeStrokeWidth: 5
-        }
-      );
-      map.geoObjects.add(multiRoute);
-    } catch (e) {
-      if (window.__dbg) window.__dbg("catch: " + (e && e.stack ? e.stack : e));
-      setMsg("Ошибка создания маршрута: " + (e && e.message ? e.message : e), true);
-      setLoading(false);
-      return;
-    }
-
-    var done = false;
-
-    function finishSuccess(km) {
-      if (done) return;
-      done = true;
-      if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
-      renderResult(km);
-      setLoading(false);
-    }
-
-    function finishError(text) {
-      if (done) return;
-      done = true;
-      if (fallbackTimer) { clearTimeout(fallbackTimer); fallbackTimer = null; }
-      setMsg(text, true);
-      setLoading(false);
-    }
-
-    function tryReadDistance() {
-      if (!multiRoute) return;
-      var active = multiRoute.getActiveRoute();
-      if (!active) return;
-      var dist = active.properties.get("distance");
-      if (!dist || typeof dist.value !== "number" || !isFinite(dist.value)) return;
-      finishSuccess(dist.value / 1000);
-    }
-
-    multiRoute.model.events.add("update", tryReadDistance);
-    multiRoute.model.events.add("requestsuccess", tryReadDistance);
-
-    multiRoute.model.events.add("requestfail", function (e) {
-      var errObj = e && e.get ? e.get("error") : null;
-      var msg = errObj && errObj.message ? errObj.message : "";
-      if (window.__dbg) window.__dbg("requestfail: " + (msg || String(errObj)));
-      if (/Нет данных|not found|notfound/i.test(msg)) {
-        finishError("Адрес не найден. Уточните город, улицу и номер дома.");
-      } else {
-        finishError(msg || "Не удалось построить маршрут. Проверьте адрес.");
-      }
-    });
-
-    fallbackTimer = setTimeout(function () {
-      if (!done) {
-        finishError("Маршрут не построен за 15 секунд. Проверьте ключ API и адрес.");
-      }
-    }, 15000);
+    var found = null;
+    geocode(address).then(function (g) {
+      found = g;
+      return route(WH, g.coords);
+    }).then(function (rt) {
+      draw(rt, found);
+      renderResult(rt.distance / 1000, found);
+    }).catch(function (e) {
+      dbg("calc: " + (e && e.stack ? e.stack : e));
+      var m = e && e.name === "AbortError"
+        ? "Сервис маршрутов не ответил за 15 секунд. Попробуйте ещё раз."
+        : (e && e.message ? e.message : "Не удалось построить маршрут.");
+      setMsg(m, true);
+    }).then(function () { setLoading(false); });
   }
 
   function initApp() {
-    if (typeof ymaps === "undefined") {
-      setMsg("Карта не загрузилась. Проверьте соединение и обновите страницу.", true);
-      $("go").disabled = true;
-      return;
-    }
-
-    map = new ymaps.Map("map", {
-      center: [47.25, 39.7],
-      zoom: 9,
-      controls: ["zoomControl"]
-    });
+    map = new ymaps.Map("map", { center: [47.25, 39.7], zoom: 9, controls: ["zoomControl"] });
 
     try {
-      suggestView = new ymaps.SuggestView("addr", { results: 5 });
-      suggestView.events.add("select", function (e) {
+      var sv = new ymaps.SuggestView("addr", { results: 5 });
+      sv.events.add("select", function (e) {
         var item = e.get("item");
-        if (item && item.value) {
-          $("addr").value = item.value;
-          calc();
-        }
+        if (item && item.value) { $("addr").value = item.value; calc(); }
       });
     } catch (e) {
-      if (window.console) console.warn("SuggestView:", e);
+      dbg("SuggestView: " + e);
     }
 
     $("go").addEventListener("click", calc);
     $("addr").addEventListener("keydown", function (e) {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        calc();
-      }
+      if (e.key === "Enter") { e.preventDefault(); calc(); }
     });
-    $("addr").addEventListener("input", function () {
-      if (!busy) setMsg("", false);
-    });
+    $("addr").addEventListener("input", function () { if (!busy) setMsg("", false); });
   }
 
   if (typeof ymaps === "undefined") {
-    document.addEventListener("DOMContentLoaded", function () {
-      setMsg("Не удалось загрузить Яндекс.Карты. Проверьте блокировщик и соединение.", true);
-      $("go").disabled = true;
-    });
+    setMsg("Не удалось загрузить Яндекс Карты. Проверьте блокировщик и соединение.", true);
+    $("go").disabled = true;
   } else {
     ymaps.ready(initApp);
   }
