@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Диагностика Яндекс API</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;padding:16px;max-width:700px;margin:0 auto}pre{white-space:pre-wrap;word-break:break-word;background:#f3f4f6;padding:10px;border-radius:8px;font-size:13px}#map{height:200px;border-radius:8px}</style></head>
+<body><h1>Диагностика Яндекс API</h1><pre id="o"></pre><div id="map"></div>
+<script>
+var o=document.getElementById("o");function log(t){o.textContent+=t+"\n"}
+window.addEventListener("error",function(e){log("ОШИБКА СТРАНИЦЫ: "+e.message)});
+log("Адрес: "+location.href);log("Время: "+new Date().toLocaleTimeString("ru-RU"));
+</script>
+<script src="https://api-maps.yandex.ru/2.1/?apikey=bce677a0-701c-42a0-946d-ae82b234cafa&suggest_apikey=bce677a0-701c-42a0-946d-ae82b234cafa&lang=ru_RU" onerror="log('✗ Скрипт Яндекс Карт не загрузился')"></script>
+<script>
+var WH="Ростовская область, хутор Ленинаван, улица Мира, 41/2";
+function step(name,fn){return new Promise(function(res){var done=false;
+ var t=setTimeout(function(){if(!done){done=true;log("✗ "+name+": нет ответа за 15 с");res()}},15000);
+ function ok(good,msg){if(done)return;done=true;clearTimeout(t);log((good?"✓ ":"✗ ")+name+": "+msg);res()}
+ try{fn(ok)}catch(e){ok(false,"исключение "+(e&&e.message?e.message:e))}})}
+function errText(e){if(!e)return "нет данных";return (e.name||"")+" "+(e.message||String(e))}
+function geo(q){return function(ok){ymaps.geocode(q,{results:1}).then(function(r){var g=r.geoObjects.get(0);
+ ok(!!g,g?g.getAddressLine()+" "+JSON.stringify(g.geometry.getCoordinates())+" точность="+g.properties.get("metaDataProperty.GeocoderMetaData.precision"):"адрес не найден")},function(e){ok(false,errText(e))})}}
+if(typeof ymaps==="undefined"){log("✗ ymaps не определён")}else{ymaps.ready(function(){
+ log("✓ ymaps.ready сработал");
+ step("карта",function(ok){new ymaps.Map("map",{center:[47.28,39.62],zoom:10});ok(true,"создана")})
+ .then(function(){return step("геокодер: склад",geo(WH))})
+ .then(function(){return step("геокодер: адрес клиента",geo("Ростов-на-Дону, Большая Садовая улица, 1"))})
+ .then(function(){return step("подсказки",function(ok){ymaps.suggest("Ростов-на-Дону, Садовая").then(function(i){ok(i.length>0,i.length+" подсказок")},function(e){ok(false,errText(e))})})})
+ .then(function(){return step("маршрут ymaps.route по координатам",function(ok){ymaps.route([[47.2796,39.6193],[47.2227,39.7203]]).then(function(r){ok(true,(r.getLength()/1000).toFixed(1)+" км")},function(e){ok(false,errText(e))})})})
+ .then(function(){return step("маршрут multiRouter по координатам",function(ok){var m=new ymaps.multiRouter.MultiRoute({referencePoints:[[47.2796,39.6193],[47.2227,39.7203]],params:{routingMode:"auto",results:1}});
+   m.model.events.add("requestsuccess",function(){var r=m.getActiveRoute();ok(!!r,r?(r.properties.get("distance").value/1000).toFixed(1)+" км":"маршрут пуст")});
+   m.model.events.add("requestfail",function(e){ok(false,errText(e.get("error")))})})})
+ .then(function(){log("Готово. Пришлите скриншот этого блока.")});
+})}
+</script></body></html>
