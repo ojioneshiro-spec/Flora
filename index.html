@@ -47,10 +47,20 @@ button:disabled{opacity:.5;cursor:wait}
 </div>
 <div id="map"></div>
 <p class="note">Цены предложены и ещё не утверждены. Если адрес найден неточно, уточните его в строке (город, улица, дом).</p>
+<pre id="dbg" hidden style="white-space:pre-wrap;word-break:break-word;background:#fff7ed;border:1px solid #fdba74;border-radius:8px;padding:10px;font-size:12px;margin:0"></pre>
 </main>
 
+<script>
+(function(){
+  function box(t){var d=document.getElementById("dbg");if(!d)return;d.hidden=false;d.textContent+=t+"\n";}
+  window.__dbg=box;
+  box("Диагностика. Адрес страницы: "+location.href);
+  window.addEventListener("error",function(e){box("ОШИБКА: "+e.message+" ("+(e.filename||"нет файла")+":"+(e.lineno||"?")+")");});
+  window.addEventListener("unhandledrejection",function(e){box("ПРОМИС: "+(e.reason&&e.reason.message?e.reason.message:e.reason));});
+})();
+</script>
 <!-- ОДИН тег подключения. Не дублировать! -->
-<script src="https://api-maps.yandex.ru/2.1/?apikey=bce677a0-701c-42a0-946d-ae82b234cafa&suggest_apikey=bce677a0-701c-42a0-946d-ae82b234cafa&lang=ru_RU"></script>
+<script src="https://api-maps.yandex.ru/2.1/?apikey=bce677a0-701c-42a0-946d-ae82b234cafa&suggest_apikey=bce677a0-701c-42a0-946d-ae82b234cafa&lang=ru_RU" onerror="window.__dbg&&window.__dbg('Скрипт Яндекс Карт не загрузился (интернет, блокировщик или ключ)')"></script>
 <script>
 (function () {
   "use strict";
@@ -156,6 +166,7 @@ button:disabled{opacity:.5;cursor:wait}
       );
       map.geoObjects.add(multiRoute);
     } catch (e) {
+      if (window.__dbg) window.__dbg("catch: " + (e && e.stack ? e.stack : e));
       setMsg("Ошибка создания маршрута: " + (e && e.message ? e.message : e), true);
       setLoading(false);
       return;
@@ -194,6 +205,7 @@ button:disabled{opacity:.5;cursor:wait}
     multiRoute.model.events.add("requestfail", function (e) {
       var errObj = e && e.get ? e.get("error") : null;
       var msg = errObj && errObj.message ? errObj.message : "";
+      if (window.__dbg) window.__dbg("requestfail: " + (msg || String(errObj)));
       if (/Нет данных|not found|notfound/i.test(msg)) {
         finishError("Адрес не найден. Уточните город, улицу и номер дома.");
       } else {
