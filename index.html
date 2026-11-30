@@ -25,6 +25,10 @@ button:disabled{opacity:.5;cursor:wait}
 .msg{color:#b91c1c;font-size:14px;margin:10px 0 0}
 .note{color:var(--muted);font-size:13px;margin:8px 0 0}
 .warn{color:#b45309}
+summary{cursor:pointer;font-weight:600}
+table{border-collapse:collapse;width:100%;margin-top:8px;font-size:15px}
+th,td{text-align:left;padding:6px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:12px;color:var(--muted);text-transform:uppercase}
 </style>
 </head>
 <body>
@@ -32,7 +36,7 @@ button:disabled{opacity:.5;cursor:wait}
 <h1>Доставка Флориссима: расчёт по адресу</h1>
 <div class="box">
   <div class="row">
-    <input id="addr" placeholder="Начните вводить адрес: Ростов-на-Дону, ул. Содружества, 1" autocomplete="off">
+    <input id="addr" placeholder="Адрес в Ростовской области, например: Ростов-на-Дону, ул. Содружества, 1" autocomplete="off">
     <button id="go" type="button">Рассчитать</button>
   </div>
   <p class="note">Расстояние считается по дорогам от склада (х. Ленинаван, ул. Мира, 41/2), в одну сторону.</p>
@@ -46,6 +50,11 @@ button:disabled{opacity:.5;cursor:wait}
   </div>
   <p class="note" id="found"></p>
 </div>
+<details class="box" id="tariffs">
+  <summary>Таблица тарифов</summary>
+  <div style="overflow-x:auto"><table id="tb"><thead><tr><th>Зона</th><th>Расстояние</th><th>Ларгус</th><th>Газель</th></tr></thead><tbody></tbody></table></div>
+  <p class="note" id="upd"></p>
+</details>
 <div id="map"></div>
 <p class="note">Цены предложены и ещё не утверждены. Адрес находит Яндекс, километраж считает сервис OSRM по дорожной сети OpenStreetMap, поэтому он может немного отличаться от Яндекс Карт.</p>
 <pre id="dbg" hidden style="white-space:pre-wrap;word-break:break-word;background:#fff7ed;border:1px solid #fdba74;border-radius:8px;padding:10px;font-size:12px;margin:0"></pre>
@@ -68,20 +77,79 @@ button:disabled{opacity:.5;cursor:wait}
   var WH = [47.292233, 39.646076];
   var OSRM = "https://router.project-osrm.org/route/v1/driving/";
 
-  var ZONES = [
-    {n:1, l:"0–10 км",    max:10,       c:"#16A34A", a:600,  g:1500},
-    {n:2, l:"10–20 км",   max:20,       c:"#2563EB", a:700,  g:1700},
-    {n:3, l:"20–30 км",   max:30,       c:"#FACC15", a:900,  g:2000},
-    {n:4, l:"30–50 км",   max:50,       c:"#F97316", a:1500, g:3000},
-    {n:5, l:"50–70 км",   max:70,       c:"#DC2626", a:1600, g:3000},
-    {n:6, l:"Более 70 км", max:Infinity, c:"#9333EA", a:2000, g:4500}
-  ];
+  // Область поиска (приблизительно Ростовская область): [[юг, запад], [север, восток]]
+  var BBOX = [[46.0, 38.1], [50.3, 44.4]];
+  var PALETTE = ["#16A34A", "#2563EB", "#FACC15", "#F97316", "#DC2626", "#9333EA", "#0891B2", "#DB2777"];
+
+  // Тарифы загружаются из prices.json. Пока они не загружены, расчёт недоступен.
+  var ZONES = null;
+  var UPDATED = "";
 
   var $ = function (id) { return document.getElementById(id); };
   var formatPrice = function (v) { return v.toLocaleString("ru-RU") + " ₽"; };
   var dbg = function (t) { if (window.__dbg) window.__dbg(t); };
 
   var map = null, layer = null, busy = false;
+
+  function parsePrices(data) {
+    if (!data || !Array.isArray(data.zones) || !data.zones.length) {
+      throw new Error("в prices.json нет списка zones");
+    }
+    var zs = [], prev = 0, n = data.zones.length;
+    for (var i = 0; i < n; i++) {
+      var z = data.zones[i], num = i + 1, last = (i === n - 1);
+      if (!z || typeof z.largus !== "number" || typeof z.gazel !== "number" || !isFinite(z.largus) || !isFinite(z.gazel) || z.largus < 0 || z.gazel < 0) {
+        throw new Error("зона " + num + ": largus и gazel должны быть числами (без кавычек)");
+      }
+      var max;
+      if (last) {
+        if (z.max_km !== null) throw new Error("последняя зона должна иметь \"max_km\": null");
+        max = Infinity;
+      } else {
+        if (typeof z.max_km !== "number" || !isFinite(z.max_km) || z.max_km <= prev) {
+          throw new Error("зона " + num + ": max_km должен быть числом больше предыдущего (" + prev + ")");
+        }
+        max = z.max_km;
+      }
+      zs.push({
+        n: num,
+        l: last ? "Более " + prev + " км" : prev + "–" + max + " км",
+        from: prev, max: max,
+        c: PALETTE[i % PALETTE.length],
+        a: z.largus, g: z.gazel
+      });
+      prev = max;
+    }
+    return zs;
+  }
+
+  function renderTable() {
+    var tb = document.querySelector("#tb tbody");
+    tb.innerHTML = "";
+    ZONES.forEach(function (z) {
+      var tr = document.createElement("tr");
+      [z.n, z.l, formatPrice(z.a), formatPrice(z.g)].forEach(function (t) {
+        var td = document.createElement("td"); td.textContent = t; tr.appendChild(td);
+      });
+      tb.appendChild(tr);
+    });
+    $("upd").textContent = UPDATED ? "Тарифы обновлены: " + UPDATED : "";
+  }
+
+  function loadPrices() {
+    return fetch("prices.json?_=" + Date.now(), { cache: "no-store" }).then(function (r) {
+      if (!r.ok) throw new Error("файл prices.json не найден (код " + r.status + ")");
+      return r.json();
+    }).then(function (data) {
+      ZONES = parsePrices(data);
+      UPDATED = data.updated ? String(data.updated) : "";
+      renderTable();
+    }).catch(function (e) {
+      ZONES = null;
+      var m = e instanceof SyntaxError ? "в prices.json ошибка записи (проверьте запятые и кавычки)" : (e && e.message ? e.message : e);
+      setMsg("Тарифы не загружены: " + m + ".", true);
+    });
+  }
 
   function setMsg(text, isError) {
     var el = $("msg");
@@ -116,15 +184,19 @@ button:disabled{opacity:.5;cursor:wait}
     $("pl").textContent = formatPrice(zone.a);
     $("pg").textContent = formatPrice(zone.g);
     var exact = found.precision === "exact" || found.precision === "number";
+    var inRegion = /Ростов/i.test(found.line);
+    var warnText = "";
+    if (!inRegion) warnText = ". Адрес не в Ростовской области, проверьте, что это нужный адрес.";
+    else if (!exact) warnText = ". Адрес найден неточно, уточните дом и проверьте точку на карте.";
     var f = $("found");
-    f.textContent = "Найдено: " + found.line + (exact ? "" : ". Адрес найден неточно, уточните дом и проверьте точку на карте.");
-    f.className = exact ? "note" : "note warn";
+    f.textContent = "Найдено: " + found.line + warnText;
+    f.className = warnText ? "note warn" : "note";
     $("res").hidden = false;
     setMsg("", false);
   }
 
   function geocode(address) {
-    return ymaps.geocode(address, { results: 1 }).then(function (r) {
+    return ymaps.geocode(address, { results: 1, boundedBy: BBOX }).then(function (r) {
       var g = r.geoObjects.get(0);
       if (!g) throw new Error("Адрес не найден. Уточните город, улицу и номер дома.");
       return {
@@ -164,6 +236,7 @@ button:disabled{opacity:.5;cursor:wait}
 
   function calc() {
     if (busy) return;
+    if (!ZONES) { setMsg("Тарифы не загружены. Обновите страницу.", true); return; }
     var address = $("addr").value.trim();
     if (!address) { setMsg("Введите адрес доставки.", true); return; }
 
@@ -188,11 +261,21 @@ button:disabled{opacity:.5;cursor:wait}
     }).then(function () { setLoading(false); });
   }
 
+  // Подсказки только по Ростовской области: к запросу добавляется область, лишнее отбрасывается.
+  var regionProvider = {
+    suggest: function (request, options) {
+      var q = /ростов/i.test(request) ? request : "Ростовская область, " + request;
+      return ymaps.suggest(q, { boundedBy: BBOX, results: (options && options.results) || 5 }).then(function (items) {
+        return items.filter(function (it) { return /Ростов/i.test(it.value || ""); });
+      });
+    }
+  };
+
   function initApp() {
     map = new ymaps.Map("map", { center: [47.25, 39.7], zoom: 9, controls: ["zoomControl"] });
 
     try {
-      var sv = new ymaps.SuggestView("addr", { results: 5 });
+      var sv = new ymaps.SuggestView("addr", { results: 5, boundedBy: BBOX, provider: regionProvider });
       sv.events.add("select", function (e) {
         var item = e.get("item");
         if (item && item.value) { $("addr").value = item.value; calc(); }
@@ -207,6 +290,8 @@ button:disabled{opacity:.5;cursor:wait}
     });
     $("addr").addEventListener("input", function () { if (!busy) setMsg("", false); });
   }
+
+  loadPrices();
 
   if (typeof ymaps === "undefined") {
     setMsg("Не удалось загрузить Яндекс Карты. Проверьте блокировщик и соединение.", true);
