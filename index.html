@@ -25,6 +25,11 @@ button:disabled{opacity:.5;cursor:wait}
 .msg{color:#b91c1c;font-size:14px;margin:10px 0 0}
 .note{color:var(--muted);font-size:13px;margin:8px 0 0}
 .warn{color:#b45309}
+.field{position:relative;flex:1 1 220px;min-width:0}
+.field input{width:100%;padding-right:46px}
+button.clear{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:36px;height:36px;padding:0;border-radius:50%;background:transparent;color:var(--muted);font-size:24px;line-height:1}
+button.clear:hover:not(:disabled){background:var(--line)}
+button.clear:focus-visible{outline:2px solid var(--accent)}
 summary{cursor:pointer;font-weight:600}
 table{border-collapse:collapse;width:100%;margin-top:8px;font-size:15px}
 th,td{text-align:left;padding:6px;border-bottom:1px solid var(--line);white-space:nowrap}
@@ -36,10 +41,10 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
 <h1>Доставка Флориссима: расчёт по адресу</h1>
 <div class="box">
   <div class="row">
-    <input id="addr" placeholder="Адрес в Ростовской области, например: Ростов-на-Дону, ул. Содружества, 1" autocomplete="off">
+    <div class="field"><input id="addr" placeholder="Адрес доставки" autocomplete="off"><button id="clr" class="clear" type="button" aria-label="Очистить адрес" title="Очистить адрес" hidden>×</button></div>
     <button id="go" type="button">Рассчитать</button>
   </div>
-  <p class="note">Расстояние считается по дорогам от склада (х. Ленинаван, ул. Мира, 41/2), в одну сторону.</p>
+  <p class="note">Адрес в Ростовской области, например: Ростов-на-Дону, ул. Содружества, 1. Расстояние считается по дорогам от склада (х. Ленинаван, ул. Мира, 41/2), в одну сторону.</p>
   <p class="msg" id="msg" hidden></p>
 </div>
 <div class="box" id="res" hidden>
@@ -79,7 +84,7 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
 
   // Область поиска (приблизительно Ростовская область): [[юг, запад], [север, восток]]
   var BBOX = [[46.0, 38.1], [50.3, 44.4]];
-  var PALETTE = ["#16A34A", "#2563EB", "#FACC15", "#F97316", "#DC2626", "#9333EA", "#0891B2", "#DB2777"];
+  var PALETTE = ["#16A34A", "#2563EB", "#FACC15", "#F97316", "#DC2626", "#9333EA", "#0891B2", "#DB2777", "#65A30D", "#0F766E", "#92400E", "#475569"];
 
   // Тарифы загружаются из prices.json. Пока они не загружены, расчёт недоступен.
   var ZONES = null;
@@ -96,14 +101,15 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
       throw new Error("в prices.json нет списка zones");
     }
     var zs = [], prev = 0, n = data.zones.length;
+    if (n > PALETTE.length) throw new Error("зон не может быть больше " + PALETTE.length);
     for (var i = 0; i < n; i++) {
       var z = data.zones[i], num = i + 1, last = (i === n - 1);
       if (!z || typeof z.largus !== "number" || typeof z.gazel !== "number" || !isFinite(z.largus) || !isFinite(z.gazel) || z.largus < 0 || z.gazel < 0) {
         throw new Error("зона " + num + ": largus и gazel должны быть числами (без кавычек)");
       }
       var max;
-      if (last) {
-        if (z.max_km !== null) throw new Error("последняя зона должна иметь \"max_km\": null");
+      if (z.max_km === null) {
+        if (!last) throw new Error("зона " + num + ": null в max_km допустим только у последней зоны");
         max = Infinity;
       } else {
         if (typeof z.max_km !== "number" || !isFinite(z.max_km) || z.max_km <= prev) {
@@ -113,7 +119,7 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
       }
       zs.push({
         n: num,
-        l: last ? "Более " + prev + " км" : prev + "–" + max + " км",
+        l: max === Infinity ? "Более " + prev + " км" : prev + "–" + max + " км",
         from: prev, max: max,
         c: PALETTE[i % PALETTE.length],
         a: z.largus, g: z.gazel
@@ -133,6 +139,14 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
       });
       tb.appendChild(tr);
     });
+    var lim = ZONES[ZONES.length - 1].max;
+    if (lim !== Infinity) {
+      var tr2 = document.createElement("tr");
+      ["—", "Более " + lim + " км", "по согласованию", ""].forEach(function (t) {
+        var td = document.createElement("td"); td.textContent = t; tr2.appendChild(td);
+      });
+      tb.appendChild(tr2);
+    }
     $("upd").textContent = UPDATED ? "Тарифы обновлены: " + UPDATED : "";
   }
 
@@ -163,6 +177,7 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
   function setLoading(on) {
     busy = on;
     $("go").disabled = on;
+    $("clr").disabled = on;
     $("go").textContent = on ? "Считаем..." : "Рассчитать";
   }
 
@@ -177,12 +192,18 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
     for (var i = 0; i < ZONES.length; i++) {
       if (km <= ZONES[i].max) { zone = ZONES[i]; break; }
     }
-    if (!zone) { setMsg("Расстояние вне допустимых зон.", true); return; }
-    $("sw").style.background = zone.c;
     var kmStr = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 }).format(km);
-    $("zn").textContent = kmStr + " км — зона " + zone.n + " (" + zone.l + ")";
-    $("pl").textContent = formatPrice(zone.a);
-    $("pg").textContent = formatPrice(zone.g);
+    if (zone) {
+      $("sw").style.background = zone.c;
+      $("zn").textContent = kmStr + " км — зона " + zone.n + " (" + zone.l + ")";
+      $("pl").textContent = formatPrice(zone.a);
+      $("pg").textContent = formatPrice(zone.g);
+    } else {
+      $("sw").style.background = "#6b7280";
+      $("zn").textContent = kmStr + " км — дальше " + ZONES[ZONES.length - 1].max + " км, цена по согласованию";
+      $("pl").textContent = "—";
+      $("pg").textContent = "—";
+    }
     var exact = found.precision === "exact" || found.precision === "number";
     var inRegion = /Ростов/i.test(found.line);
     var warnText = "";
@@ -237,6 +258,7 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
   function calc() {
     if (busy) return;
     if (!ZONES) { setMsg("Тарифы не загружены. Обновите страницу.", true); return; }
+    syncClear();
     var address = $("addr").value.trim();
     if (!address) { setMsg("Введите адрес доставки.", true); return; }
 
@@ -271,6 +293,20 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
     }
   };
 
+  function syncClear() { $("clr").hidden = !$("addr").value; }
+
+  function clearAll() {
+    if (busy) return;
+    $("addr").value = "";
+    syncClear();
+    $("res").hidden = true;
+    setMsg("", false);
+    clearLayer();
+    try { $("addr").dispatchEvent(new Event("input", { bubbles: true })); } catch (e) {}
+    if (map) map.setCenter([47.25, 39.7], 9);
+    $("addr").focus();
+  }
+
   function initApp() {
     map = new ymaps.Map("map", { center: [47.25, 39.7], zoom: 9, controls: ["zoomControl"] });
 
@@ -278,17 +314,18 @@ th{font-size:12px;color:var(--muted);text-transform:uppercase}
       var sv = new ymaps.SuggestView("addr", { results: 5, boundedBy: BBOX, provider: regionProvider });
       sv.events.add("select", function (e) {
         var item = e.get("item");
-        if (item && item.value) { $("addr").value = item.value; calc(); }
+        if (item && item.value) { $("addr").value = item.value; syncClear(); calc(); }
       });
     } catch (e) {
       dbg("SuggestView: " + e);
     }
 
     $("go").addEventListener("click", calc);
+    $("clr").addEventListener("click", clearAll);
     $("addr").addEventListener("keydown", function (e) {
       if (e.key === "Enter") { e.preventDefault(); calc(); }
     });
-    $("addr").addEventListener("input", function () { if (!busy) setMsg("", false); });
+    $("addr").addEventListener("input", function () { syncClear(); if (!busy) setMsg("", false); });
   }
 
   loadPrices();
